@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Supplier Recommendation</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --text:#1d2330; --muted:#6b7280; --line:#e3e6ec; --accent:#1f5fbf; --good:#18794e; --warn:#b45309; --bad:#b42318; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151b; --card:#1b2029; --text:#e6e9ef; --muted:#98a1b0; --line:#2b3240; --accent:#6ea2f5; --good:#4ade80; --warn:#fbbf24; --bad:#f87171; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui, sans-serif; }
+  main { max-width:900px; margin:0 auto; padding:20px 16px 48px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 18px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:14px; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
+  label { display:block; font-size:12px; color:var(--muted); margin-bottom:3px; }
+  input, select { padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; min-width:150px; }
+  button { padding:8px 14px; border:1px solid var(--accent); background:var(--accent); color:#fff; border-radius:6px; font:inherit; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--accent); }
+  .examples { margin-top:10px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; color:var(--muted); font-size:13px; }
+  .big { display:flex; flex-wrap:wrap; gap:24px; }
+  .big div span { display:block; font-size:12px; color:var(--muted); }
+  .big div b { font-size:22px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); font-size:14px; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .tag { display:inline-block; padding:1px 8px; border-radius:10px; border:1px solid var(--line); font-size:12px; margin:0 6px 4px 0; }
+  .best td:first-child { font-weight:600; }
+  .missing { color:var(--muted); }
+  .err { color:var(--bad); }
+  h2 { font-size:15px; margin:0 0 10px; }
+  .note { color:var(--muted); font-size:13px; margin-top:8px; }
+  details { margin-top:8px; } pre { overflow:auto; font-size:12px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Dubai Hotel Supplier Recommendation</h1>
+  <p class="sub">Cheapest eligible supplier for one hotel, meal plan and cancellation policy, plus the historical pick.</p>
+
+  <form class="card" id="form">
+    <div class="row">
+      <div><label for="hotel">Hotel ID</label><input id="hotel" value="DXB00001" required></div>
+      <div><label for="search">Search ID</label><input id="search" value="SRCH0000001" required></div>
+      <div><label for="meal">Meal plan</label>
+        <select id="meal"><option>RO</option><option>BB</option></select></div>
+      <div><label for="policy">Cancellation policy</label>
+        <select id="policy"><option>Non-Refundable</option><option>Refundable</option></select></div>
+      <button type="submit">Check</button>
+    </div>
+    <div class="examples"><label style="margin:0"><input type="checkbox" id="llm" style="min-width:0"> Also explain with the local LLM (slower, needs <code>--profile llm</code>)</label></div>
+    <div class="examples">
+      Try:
+      <button type="button" class="ghost" data-ex="DXB00001,SRCH0000001,RO,Non-Refundable">Normal</button>
+      <button type="button" class="ghost" data-ex="DXB00010,SRCH0000048,RO,Refundable">Price tie</button>
+      <button type="button" class="ghost" data-ex="DXB00172,SRCH0000859,BB,Refundable">No rate</button>
+      <button type="button" class="ghost" id="random">Random</button>
+    </div>
+  </form>
+
+  <p id="error" class="err" hidden></p>
+
+  <div id="result" hidden>
+    <div class="card">
+      <div class="big">
+        <div><span>Cheapest now</span><b id="cheapest">-</b></div>
+        <div><span>Rate (AED)</span><b id="rate">-</b></div>
+        <div><span>Saving vs runner-up</span><b id="saving">-</b></div>
+        <div><span>Historical pick</span><b id="hist">-</b></div>
+        <div><span>Confidence</span><b id="conf">-</b></div>
+      </div>
+      <p id="explanation" class="note"></p>
+      <div id="reasons"></div>
+    </div>
+
+    <div class="card">
+      <h2>Supplier offers</h2>
+      <table><thead><tr><th>#</th><th>Supplier</th><th>Status</th><th class="num">Rate (AED)</th><th class="num">Above cheapest</th><th>Free cancel</th></tr></thead>
+      <tbody id="offers"></tbody></table>
+    </div>
+
+    <div class="card">
+      <h2>Historical ranking <span class="note" id="histNote"></span></h2>
+      <table><thead><tr><th>Supplier</th><th class="num">Score</th><th class="num">Wins</th><th class="num">Avg gap %</th><th class="num">Coverage</th><th>Has rate now</th></tr></thead>
+      <tbody id="ranking"></tbody></table>
+      <p class="note" id="histBasis"></p>
+    </div>
+
+    <details class="card"><summary>Raw JSON</summary><pre id="raw"></pre></details>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmt = n => n == null ? "-" : Number(n).toFixed(2);
+
+function setForm(h, s, m, p) {
+  $("hotel").value = h; $("search").value = s; $("meal").value = m; $("policy").value = p;
+}
+
+async function check() {
+  $("error").hidden = true;
+  const url = `/api/v1/hotels/${encodeURIComponent($("hotel").value.trim())}/supplier-recommendation?` +
+    new URLSearchParams({ searchId: $("search").value.trim(), mealPlan: $("meal").value, cancellationPolicy: $("policy").value, llm: $("llm").checked });
+  let res;
+  try { res = await fetch(url); } catch (e) { return showError("Could not reach the API"); }
+  if (!res.ok) {
+    $("result").hidden = true;
+    return showError(res.status === 404 ? "No offers found for that hotel / search / meal / policy." : "Request failed (" + res.status + ")");
+  }
+  show(await res.json());
+}
+
+function showError(msg) { $("error").textContent = msg; $("error").hidden = false; }
+
+function show(d) {
+  $("result").hidden = false;
+  $("cheapest").textContent = d.cheapestSupplier || "none";
+  $("rate").textContent = fmt(d.cheapestRateAED);
+  $("saving").textContent = d.savingVsRunnerUpAED == null ? "-" : `${fmt(d.savingVsRunnerUpAED)} (${fmt(d.savingVsRunnerUpPct)}%)`;
+  const h = d.historicalRecommendation, c = d.recommendationConfidence;
+  $("hist").textContent = h ? h.supplier : "-";
+  $("conf").textContent = c ? `${c.label} ${c.score}` : "-";
+  $("explanation").textContent = d.explanation;
+  if (d.explanationSource) {
+    $("explanation").textContent += d.explanationLlm
+      ? "  [LLM] " + d.explanationLlm
+      : "  [LLM unavailable, showing template text only]";
+  }
+  $("reasons").innerHTML = d.reasonCodes.map(r => `<span class="tag">${r}</span>`).join("");
+
+  $("offers").innerHTML = d.supplierOffers.map(o => o.rateAED == null
+    ? `<tr class="missing"><td>-</td><td>${o.supplier}</td><td>${o.status}</td><td class="num">-</td><td class="num">-</td><td>-</td></tr>`
+    : `<tr class="${o.rank === 1 ? "best" : ""}"><td>${o.rank}</td><td>${o.supplier}</td><td>${o.status}</td><td class="num">${fmt(o.rateAED)}</td><td class="num">${o.rank === 1 ? "-" : "+" + fmt(o.gapToCheapestAED)}</td><td>${o.freeCancellation}</td></tr>`
+  ).join("");
+
+  if (h) {
+    $("histNote").textContent = `(from ${h.searchesObserved} earlier searches)`;
+    $("histBasis").textContent = (h.agreesWithCurrentCheapest ? "Same as the current cheapest. " : "Different from the current cheapest. ") +
+      "Based on price and coverage only, booking success is not in the data.";
+    $("ranking").innerHTML = h.ranking.map(r =>
+      `<tr class="${r.supplier === h.supplier ? "best" : ""}"><td>${r.supplier}</td><td class="num">${r.score}</td><td class="num">${r.wins}</td><td class="num">${r.avgPriceGapPct ?? "-"}</td><td class="num">${r.coverage}</td><td>${r.currentlyEligible ? "yes" : "no"}</td></tr>`
+    ).join("");
+  } else {
+    $("histNote").textContent = "";
+    $("histBasis").textContent = "No supplier has a rate right now, so there is nothing to recommend.";
+    $("ranking").innerHTML = "";
+  }
+  $("raw").textContent = JSON.stringify(d, null, 2);
+}
+
+$("form").addEventListener("submit", e => { e.preventDefault(); check(); });
+document.querySelectorAll("[data-ex]").forEach(b => b.addEventListener("click", () => {
+  setForm(...b.dataset.ex.split(",")); check();
+}));
+$("random").addEventListener("click", async () => {
+  const r = await fetch("/api/v1/sample");
+  if (!r.ok) return showError("Could not get a sample");
+  const s = await r.json();
+  setForm(s.hotelId, s.searchId, s.mealPlan, s.cancellationPolicy); check();
+});
+check();
+</script>
+</body>
+</html>

@@ -1,0 +1,59 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"    # local demo only, default user without password
+    ports:
+      - "18123:8123"
+    volumes:
+      - chdata:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "-q", "SELECT 1"]
+      interval: 3s
+      retries: 20
+
+  loader:
+    image: clickhouse/clickhouse-server:24.8
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    volumes:
+      - ./sql:/work/sql:ro
+      - ./dubai_training.csv:/work/dubai_training.csv:ro
+      - ./scripts/load_data.sh:/work/load_data.sh:ro
+    entrypoint: ["sh", "/work/load_data.sh"]
+    restart: "no"
+
+  api:
+    build: .
+    depends_on:
+      loader:
+        condition: service_completed_successfully
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_MODEL: qwen2.5:1.5b
+    ports:
+      - "18090:8000"
+
+  # optional local LLM, start with:  docker compose --profile llm up -d
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["llm"]
+    volumes:
+      - ollama:/root/.ollama
+    ports:
+      - "11434:11434"
+
+  ollama-pull:
+    image: ollama/ollama:latest
+    profiles: ["llm"]
+    depends_on:
+      - ollama
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["sh", "-c", "sleep 5 && ollama pull qwen2.5:1.5b"]
+    restart: "no"
+
+volumes:
+  chdata:
+  ollama:
